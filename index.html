@@ -613,14 +613,14 @@ function troyNote(szK, cfgK) {
 // The tool has no mass inputs, so every bike gets the same masses (below).
 // Geometry sets the wheelbase, head angle, trail and wheel sizes; the fork
 // moves with the steering axis; the rider and frame stay put relative to the
-// rear axle. Values follow JBike6's "Modern Trail MTB" profile, except that the
-// rider's roll and yaw inertias are the physically sensible way round (a seated
-// rider is harder to roll than to yaw).
+// rear axle. Values follow JBike6's "Modern Trail MTB" profile, with the rider's
+// inertia the MATLAB way round (a seated rider is harder to roll than to yaw,
+// leaning forward 14 degrees).
 const WHIPPLE_MASSES = {
   g: 9.81,
   // rear frame + rider, x forward of the rear contact and height above ground (m), kg m^2
   frame: { m: 11.2, x: 0.56, y: 0.62, I11: 0.35, I22: 1.45, Izz: 1.35, alphaDeg: 28 },
-  rider: { m: 80.0, x: 0.42, y: 1.12, I11: 8.60, I22: 1.90, Izz: 7.90, alphaDeg: 14 },
+  rider: { m: 80.0, x: 0.42, y: 1.12, I11: 8.60, I22: 1.90, Izz: 7.90, alphaDeg: -14 },
   // fork + bar, u ahead of the steering axis and v up along it from the ground (m)
   fork: { m: 3.4, u: 0.036, v: 0.68, I11: 0.045, I22: 0.22, Izz: 0.19 },
   // wheels: a 29" wheel (radius 0.371 m) is 2.15 kg with spin inertia 0.245 kg m^2;
