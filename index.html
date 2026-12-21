@@ -603,6 +603,145 @@ function troyNote(szK, cfgK) {
   return "Devinci Troy 2025 (Gen 5) \xB7 Size " + szK + " \xB7 " + TROY_NOTES[cfgK]
 }
 
+// ===== Whipple bicycle stability ==========================================
+// The linearized Whipple bicycle model, written from Meijaard, Papadopoulos,
+// Ruina & Schwab (2007), "Linearized dynamics equations for the balance and
+// steer of a bicycle", Proc. R. Soc. A 463, Appendix A. Checked against the
+// paper's benchmark bike: weave 4.2924 m/s, capsize 6.0243 m/s, and the
+// eigenvalues at 5 m/s, all to the digits printed in the paper.
+//
+// The tool has no mass inputs, so every bike gets the same masses (below).
+// Geometry sets the wheelbase, head angle, trail and wheel sizes; the fork
+// moves with the steering axis; the rider and frame stay put relative to the
+// rear axle. Values follow JBike6's "Modern Trail MTB" profile, except that the
+// rider's roll and yaw inertias are the physically sensible way round (a seated
+// rider is harder to roll than to yaw).
+const WHIPPLE_MASSES = {
+  g: 9.81,
+  // rear frame + rider, x forward of the rear contact and height above ground (m), kg m^2
+  frame: { m: 11.2, x: 0.56, y: 0.62, I11: 0.35, I22: 1.45, Izz: 1.35, alphaDeg: 28 },
+  rider: { m: 80.0, x: 0.42, y: 1.12, I11: 8.60, I22: 1.90, Izz: 7.90, alphaDeg: 14 },
+  // fork + bar, u ahead of the steering axis and v up along it from the ground (m)
+  fork: { m: 3.4, u: 0.036, v: 0.68, I11: 0.045, I22: 0.22, Izz: 0.19 },
+  // wheels: a 29" wheel (radius 0.371 m) is 2.15 kg with spin inertia 0.245 kg m^2;
+  // other sizes scale mass with radius and inertia with mass x radius^2
+  wheelRefR: 0.371, wheelRefM: 2.15, wheelRefIspin: 0.245
+};
+
+function whippleBody(bs) {
+  let m = 0, sx = 0, sy = 0;
+  bs.forEach(b => { m += b.m; sx += b.m * b.x; sy += b.m * b.y });
+  const x = sx / m, y = sy / m;
+  let Ixx = 0, Iyy = 0, Izz = 0, Ixy = 0;
+  bs.forEach(b => {
+    const a = (b.alphaDeg || 0) * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+    const dx = b.x - x, dy = b.y - y;
+    Ixx += b.I11 * c * c + b.I22 * s * s + b.m * dy * dy;      // roll
+    Iyy += b.I11 * s * s + b.I22 * c * c + b.m * dx * dx;      // yaw
+    Izz += b.Izz + b.m * (dx * dx + dy * dy);                  // pitch
+    Ixy += (b.I11 - b.I22) * s * c - b.m * dx * dy
+  });
+  return { m, x, y, Ixx, Iyy, Izz, Ixy }
+}
+
+// b: paper parameters (SI units). Returns M, C1, K0, K2 of
+// M q'' + v C1 q' + (g K0 + v^2 K2) q = 0, with q = [lean, steer].
+function whippleMatrices(b) {
+  const sl = Math.sin(b.lam), cl = Math.cos(b.lam);
+  const mT = b.mR + b.mB + b.mH + b.mF;
+  const xT = (b.xB * b.mB + b.xH * b.mH + b.w * b.mF) / mT;
+  const zT = (-b.rR * b.mR + b.zB * b.mB + b.zH * b.mH - b.rF * b.mF) / mT;
+  const ITxx = b.IRxx + b.IBxx + b.IHxx + b.IFxx + b.mR * b.rR * b.rR + b.mB * b.zB * b.zB + b.mH * b.zH * b.zH + b.mF * b.rF * b.rF;
+  const ITxz = b.IBxz + b.IHxz - b.mB * b.xB * b.zB - b.mH * b.xH * b.zH + b.mF * b.w * b.rF;
+  const ITzz = b.IRxx + b.IBzz + b.IHzz + b.IFxx + b.mB * b.xB * b.xB + b.mH * b.xH * b.xH + b.mF * b.w * b.w;
+  const mA = b.mH + b.mF;
+  const xA = (b.xH * b.mH + b.w * b.mF) / mA;
+  const zA = (b.zH * b.mH - b.rF * b.mF) / mA;
+  const IAxx = b.IHxx + b.IFxx + b.mH * (b.zH - zA) ** 2 + b.mF * (b.rF + zA) ** 2;
+  const IAxz = b.IHxz - b.mH * (b.xH - xA) * (b.zH - zA) + b.mF * (b.w - xA) * (b.rF + zA);
+  const IAzz = b.IHzz + b.IFxx + b.mH * (b.xH - xA) ** 2 + b.mF * (b.w - xA) ** 2;
+  const uA = (xA - b.w - b.c) * cl - zA * sl;
+  const IAll = mA * uA * uA + IAxx * sl * sl + 2 * IAxz * sl * cl + IAzz * cl * cl;
+  const IAlx = -mA * uA * zA + IAxx * sl + IAxz * cl;
+  const IAlz = mA * uA * xA + IAxz * sl + IAzz * cl;
+  const mu = b.c / b.w * cl;
+  const SR = b.IRyy / b.rR, SF = b.IFyy / b.rF, ST = SR + SF;
+  const SA = mA * uA + mu * mT * xT;
+  return {
+    M: [[ITxx, IAlx + mu * ITxz], [IAlx + mu * ITxz, IAll + 2 * mu * IAlz + mu * mu * ITzz]],
+    C1: [[0, mu * ST + SF * cl + ITxz / b.w * cl - mu * mT * zT],
+         [-(mu * ST + SF * cl), IAlz / b.w * cl + mu * (SA + ITzz / b.w * cl)]],
+    K0: [[mT * zT, -SA], [-SA, -SA * sl]],
+    K2: [[0, (ST - mT * zT) / b.w * cl], [0, (SA + SF * sl) / b.w * cl]]
+  }
+}
+
+// det(M s^2 + v C1 s + g K0 + v^2 K2) as [a4, a3, a2, a1, a0]
+function whippleCharPoly(m, v, g) {
+  const P = (i, j) => [m.M[i][j], v * m.C1[i][j], g * m.K0[i][j] + v * v * m.K2[i][j]];
+  const mul = (a, b) => { const r = [0, 0, 0, 0, 0]; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) r[i + j] += a[i] * b[j]; return r };
+  const A = mul(P(0, 0), P(1, 1)), B = mul(P(0, 1), P(1, 0));
+  return A.map((x, i) => x - B[i])
+}
+
+// The four eigenvalues (Durand-Kerner iteration on the quartic)
+function whippleRoots(p) {
+  const a = p.map(x => x / p[0]);
+  let z = [0, 1, 2, 3].map(k => ({ re: 1.2 * Math.cos(Math.PI * k / 2 + .4), im: 2.7 * Math.sin(Math.PI * k / 2 + .4) }));
+  const ev = x => { let re = 1, im = 0; for (let i = 1; i < 5; i++) { const nr = re * x.re - im * x.im + a[i]; im = re * x.im + im * x.re; re = nr } return { re, im } };
+  for (let it = 0; it < 500; it++) {
+    let delta = 0;
+    z = z.map((zi, i) => {
+      const num = ev(zi);
+      let den = { re: 1, im: 0 };
+      z.forEach((zj, j) => { if (j !== i) { const dr = zi.re - zj.re, di = zi.im - zj.im; den = { re: den.re * dr - den.im * di, im: den.re * di + den.im * dr } } });
+      const d2 = den.re * den.re + den.im * den.im || 1e-30;
+      const q = { re: (num.re * den.re + num.im * den.im) / d2, im: (num.im * den.re - num.re * den.im) / d2 };
+      delta = Math.max(delta, Math.abs(q.re) + Math.abs(q.im));
+      return { re: zi.re - q.re, im: zi.im - q.im }
+    });
+    if (delta < 1e-12) break
+  }
+  return z
+}
+
+// Paper parameters for this tool's bike. wbMm, trailMm, rFmm, rRmm in mm, htaDeg in degrees.
+function whippleBike(wbMm, trailMm, htaDeg, rFmm, rRmm) {
+  const W = WHIPPLE_MASSES;
+  const w = wbMm / 1000, c = trailMm / 1000, rF = rFmm / 1000, rR = rRmm / 1000;
+  const lam = (90 - htaDeg) * Math.PI / 180, cl = Math.cos(lam), sl = Math.sin(lam);
+  const k = W.wheelRefIspin / (W.wheelRefM * W.wheelRefR * W.wheelRefR);
+  const mR = W.wheelRefM * rR / W.wheelRefR, IRyy = k * mR * rR * rR;
+  const mF = W.wheelRefM * rF / W.wheelRefR, IFyy = k * mF * rF * rF;
+  const B = whippleBody([W.frame, W.rider]);
+  const f = W.fork, xs = w + c;
+  return {
+    w, c, lam, rR, mR, IRxx: IRyy / 2, IRyy, rF, mF, IFxx: IFyy / 2, IFyy,
+    mB: B.m, xB: B.x, zB: -B.y, IBxx: B.Ixx, IByy: B.Izz, IBzz: B.Iyy, IBxz: -B.Ixy,
+    mH: f.m, xH: xs + f.u * cl - f.v * sl, zH: -(f.u * sl + f.v * cl),
+    IHxx: f.I11, IHyy: f.Izz, IHzz: f.I22, IHxz: 0
+  }
+}
+
+// Weave speed (the oscillation dies out above it) and capsize speed (a slow
+// fall starts above it), in m/s, by the Hurwitz test on the quartic.
+// null = not reached below 25 m/s (90 km/h).
+function whippleSpeeds(m, g) {
+  const vmax = 25, n = 500;
+  const H = v => { const [a4, a3, a2, a1, a0] = whippleCharPoly(m, v, g); return a3 * a2 * a1 - a4 * a1 * a1 - a0 * a3 * a3 };
+  const A0 = v => whippleCharPoly(m, v, g)[4];
+  const bisect = (f, lo, hi) => { const flo = f(lo) > 0; for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; if ((f(mid) > 0) === flo) lo = mid; else hi = mid } return (lo + hi) / 2 };
+  let vw = null, vc = null, pv = .01, ph = H(pv), pa = A0(pv);
+  for (let i = 1; i <= n; i++) {
+    const v = vmax * i / n, h = H(v), a0 = A0(v);
+    if (vw === null && ph <= 0 && h > 0) vw = bisect(H, pv, v);
+    if (vw !== null && vc === null && pa > 0 && a0 <= 0) vc = bisect(A0, pv, v);
+    pv = v; ph = h; pa = a0
+  }
+  return { vw, vc }
+}
+// ===========================================================================
+
 function geo(p) {
   const Rf_ = Rf(p),
     Rr_ = Rr(p);
@@ -616,8 +755,11 @@ function geo(p) {
   const wb = fc + p.CS;
   const bbH = Rr_ - p.bbD;
   const ff = Math.min(.65, Math.max(.3, (p.CS + p.reach * (.18 + p.rPos * .48)) / wb));
-  const vw = 3 * Math.sqrt(wb / 1150 / (trail / 76));
-  const vc = 11.5 * Math.pow(trail / 65, .42) * Math.pow(wb / 1150, .2);
+  // Weave and capsize speeds (m/s) from the Whipple model; 99 km/h stands for "not reached"
+  const model = whippleMatrices(whippleBike(wb, trail, p.HTA, Rf_, Rr_));
+  const ws = whippleSpeeds(model, WHIPPLE_MASSES.g);
+  const vw = ws.vw == null ? 99 / 3.6 : ws.vw;
+  const vc = ws.vc == null ? 99 / 3.6 : ws.vc;
   const sweepDeg = p.sweep || 5;
   const sweepCorr = 370 * Math.sin(sweepDeg * Math.PI / 180);
   const radH = p.reach + (p.stem || 50) - sweepCorr;
@@ -642,6 +784,7 @@ function geo(p) {
     vwk: vw * 3.6,
     vck: vc * 3.6,
     stb: Math.max(0, (vc - vw) * 3.6),
+    model,
     RAD,
     tRAD,
     dRAD: RAD - tRAD,
@@ -652,21 +795,25 @@ function geo(p) {
   }
 }
 
+// Real parts of the weave and capsize eigenvalues against speed, from the Whipple model.
+// Weave: the oscillating pair (below about 4 km/h it is two real roots; the larger is shown).
+// Capsize: the largest real root once weave oscillates (the third largest before that).
+// Values are clipped to the chart's range.
 function stabSeries(g, sfx = "") {
-  const vw = g.vwk / 3.6,
-    vc = g.vck / 3.6;
+  const clip = x => +Math.max(-3, Math.min(3.5, x)).toFixed(3);
   return Array.from({
     length: 145
   }, (_, i) => {
     const kmh = i * .5,
-      v = kmh / 3.6,
-      a = vw * vw,
-      b = vc * vc,
-      v2 = v * v;
+      roots = whippleRoots(whippleCharPoly(g.model, Math.max(kmh, .01) / 3.6, WHIPPLE_MASSES.g));
+    const osc = roots.filter(r => Math.abs(r.im) > 1e-6).map(r => r.re);
+    const real = roots.filter(r => Math.abs(r.im) <= 1e-6).map(r => r.re).sort((a, b) => b - a);
+    const w = osc.length ? Math.max(...osc) : real[0];
+    const c = osc.length ? real[0] : real[2];
     return {
       kmh,
-      ["w" + sfx]: +Math.max(-3, Math.min(5, 3 * (a - v2) / (v2 + a + .1))).toFixed(3),
-      ["c" + sfx]: +Math.max(-.7, Math.min(.7, .7 * (v2 - b) / (v2 + b))).toFixed(3)
+      ["w" + sfx]: clip(w),
+      ["c" + sfx]: clip(c)
     }
   })
 }
@@ -714,7 +861,7 @@ function radarRows(g) {
     v: cl(95 - (g.trail - 55) * .88)
   }, {
     axis: "Self-Steering",
-    v: cl(100 - g.vwk * 5)
+    v: cl(100 - (g.vwk - 15) * 8)
   }, {
     axis: "Steer Precision",
     v: cl(95 - g.flop * 1.3)
@@ -2140,7 +2287,7 @@ function App() {
         color: C.txt,
         fontWeight: 600
       }
-    }, "Whipple-inspired stability estimate \u2014 "), "negative \u03C3 = stable. ", D("span", {
+    }, "Whipple bicycle model \u2014 "), "negative \u03C3 = stable, hands off the bars. ", D("span", {
       style: {
         color: C.blue,
         fontWeight: 600
@@ -2160,11 +2307,7 @@ function App() {
         color: C.cap,
         fontFamily: C.mono
       }
-    }, vcADisp + " km/h"), ", then diverges slowly (easily corrected). ", "Stable speed: ", D("span", {
-      style: {
-        fontFamily: C.mono
-      }
-    }, "v_w \u221D \u221A(wb / trail)"), " \u2014 both wheelbase and trail set the window."))
+    }, vcADisp + " km/h"), ", then diverges slowly (easily corrected). ", "Every bike here carries the same 80 kg rider and typical trail-bike masses, so head angle, trail, wheelbase and wheel size are what move the window, and they move it only a few km/h. A rider who steers can balance at any speed. Model: Meijaard, Papadopoulos, Ruina & Schwab (2007), checked against their benchmark bike."))
   }
   const headerBlock = D("div", {
     style: {
