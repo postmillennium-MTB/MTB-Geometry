@@ -760,10 +760,10 @@ function geo(p) {
   const ws = whippleSpeeds(model, WHIPPLE_MASSES.g);
   const vw = ws.vw == null ? 99 / 3.6 : ws.vw;
   const vc = ws.vc == null ? 99 / 3.6 : ws.vc;
-  const sweepDeg = p.sweep || 5;
+  const sweepDeg = p.sweep ?? 5;
   const sweepCorr = 370 * Math.sin(sweepDeg * Math.PI / 180);
   const radH = p.reach + (p.stem || 50) - sweepCorr;
-  const radV = p.stack + (p.barL || 20);
+  const radV = p.stack + (p.barL ?? 20);
   const RAD = Math.sqrt(radH * radH + radV * radV);
   const radMult = p.gender === "F" ? 4.6 : 4.47;
   const tRAD = (p.rH || 178) * radMult;
@@ -1676,9 +1676,9 @@ function WeightRAD({
   const radOk = Math.abs(g.dRAD) < 20,
     radLong = g.dRAD > 20;
   const fRAD = Math.sqrt(g.p.reach ** 2 + g.p.stack ** 2).toFixed(0);
-  const sweepDeg = g.p.sweep || 5;
+  const sweepDeg = g.p.sweep ?? 5;
   const sweepCorr = 370 * Math.sin(sweepDeg * Math.PI / 180);
-  const RAAD = (Math.atan2(g.p.stack + (g.p.barL || 20), g.p.reach + (g.p.stem || 50) - sweepCorr) * 180 / Math.PI).toFixed(1);
+  const RAAD = (Math.atan2(g.p.stack + (g.p.barL ?? 20), g.p.reach + (g.p.stem || 50) - sweepCorr) * 180 / Math.PI).toFixed(1);
   const D = React.createElement;
   return D("div", {}, D("div", {
     style: {
@@ -2090,7 +2090,7 @@ function App() {
   });
   const [pB, setB] = useState(buildTroy("L", "Hi\xB7MX"));
   const [troySize, setTroySize] = useState("L");
-  const [troyBSize, setTroyBSize] = useState("M");
+  const [troyBSize, setTroyBSize] = useState("L");
   const [activeTroyCfg, setActiveTroyCfg] = useState(null);
   const [ctab, setCt] = useState("geo");
   const [vtab, setVt] = useState("diagram");
@@ -2130,6 +2130,14 @@ function App() {
     setA(buildTroy(troySize, cfgK));
     setNote(troyNote(troySize, cfgK));
     setActiveTroyCfg(cfgK)
+  };
+  // With a Troy already loaded, a new size loads that size's numbers, not only its label.
+  const pickTroySize = s => {
+    setTroySize(s);
+    if (activeTroyCfg) {
+      setA(buildTroy(s, activeTroyCfg));
+      setNote(troyNote(s, activeTroyCfg))
+    }
   };
   const loadTroyB = cfgK => setB(buildTroy(troyBSize, cfgK));
   const isMullet = pA.ws === "Mullet";
@@ -2420,7 +2428,7 @@ function App() {
     key: s,
     label: s,
     active: troySize === s,
-    onClick: () => setTroySize(s),
+    onClick: () => pickTroySize(s),
     accent: C.teal,
     small: true
   })), D("span", {
@@ -2827,7 +2835,7 @@ function App() {
     onChange: v => ua("barL", v)
   }), D(SC, {
     label: "Bar Sweep",
-    value: pA.sweep || 5,
+    value: pA.sweep ?? 5,
     min: 0,
     max: 9,
     step: .5,
